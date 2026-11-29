@@ -1,0 +1,249 @@
+name: Build xqt Cross Platform
+run-name: Build xqt ${{ inputs.qt_version }} - ${{ inputs.target_platform }}${{ inputs.variant_tag != '' && format(' ({0})', inputs.variant_tag) || '' }}
+
+# Builds xqt against the prebuilt Qt of qt-builder, e.g.
+#   https://github.com/Dev-Libraries/qt-builder/releases/download/v6.12.1/libqt_6.12.1-Ubuntu24.04-amd64.zip
+# and publishes libxqt_<qt_version>-<OS>-<Arch>.zip to the release v<qt_version>
+# of this repository: Qt 6.12.1 -> xqt v6.12.1.
+
+on:
+  workflow_dispatch:
+    inputs:
+      qt_version:
+        description: 'Qt version to build against, also the release version (e.g., 6.12.1 -> v6.12.1)'
+        required: true
+        default: '6.12.1'
+      target_platform:
+        description: 'Target platform (OS - Arch)'
+        type: choice
+        required: true
+        default: 'Windows-amd64'
+        options:
+          - Windows-amd64
+          - Windows-arm64
+          - Ubuntu22.04-amd64
+          - Ubuntu22.04-arm64
+          - Ubuntu24.04-amd64
+          - Ubuntu24.04-arm64
+          - MacOS-amd64
+          - MacOS-arm64
+      variant_tag:
+        description: 'Optional extra suffix tag (leave blank for default)'
+        required: false
+        default: ''
+      custom_cmake_flags:
+        description: 'Extra CMake flags (leave blank for default)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  QT_BUILDER_REPO: ${{ github.repository_owner }}/qt-builder
+  # Read by CMakeLists.txt: the Qt version, and therefore the xqt version.
+  XQT_QT_VERSION: ${{ inputs.qt_version }}
+  TARGET_PLATFORM: ${{ inputs.target_platform }}
+  VARIANT_TAG: ${{ inputs.variant_tag }}
+  CUSTOM_CMAKE_FLAGS: ${{ inputs.custom_cmake_flags }}
+
+jobs:
+  build-and-release:
+    runs-on: >-
+      ${{
+        inputs.target_platform == 'Windows-amd64'     && 'windows-2025' ||
+        inputs.target_platform == 'Windows-arm64'     && 'windows-11-arm' ||
+        inputs.target_platform == 'Ubuntu22.04-amd64' && 'ubuntu-22.04' ||
+        inputs.target_platform == 'Ubuntu22.04-arm64' && 'ubuntu-24.04-arm' ||
+        inputs.target_platform == 'Ubuntu24.04-amd64' && 'ubuntu-24.04' ||
+        inputs.target_platform == 'Ubuntu24.04-arm64' && 'ubuntu-24.04-arm' ||
+        inputs.target_platform == 'MacOS-amd64'       && 'macos-15-intel' ||
+        'macos-latest'
+      }}
+    container: ${{ inputs.target_platform == 'Ubuntu22.04-arm64' && 'ubuntu:22.04' || null }}
+
+    steps:
+      - name: 1. Parse OS, Arch & set Release naming
+        id: meta
+        shell: bash
+        run: |
+          VER="$XQT_QT_VERSION"
+          if ! [[ "$VER" =~ ^6\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::qt_version must look like 6.12.1, got '$VER'"
+            exit 1
+          fi
+
+          RAW_OS="${TARGET_PLATFORM%-*}"
+          ARCH_DIR="${TARGET_PLATFORM#*-}"
+
+          case "$RAW_OS" in
+            Win*)    OS_DIR="Windows" ;;
+            Ubuntu*) OS_DIR="Linux" ;;
+            MacOS*)  OS_DIR="MacOS" ;;
+            *)       OS_DIR="$RAW_OS" ;;
+          esac
+
+          SUFFIX="${RAW_OS}-${ARCH_DIR}"
+          QT_ZIP="libqt_${VER}-${SUFFIX}.zip"
+          if [ -n "$VARIANT_TAG" ]; then
+            CLEAN_TAG=$(echo "$VARIANT_TAG" | tr -cd 'a-zA-Z0-9_-')
+            SUFFIX="${SUFFIX}-${CLEAN_TAG}"
+          fi
+
+          PKG_NAME="libxqt_${VER}"
+          ZIP_NAME="${PKG_NAME}-${SUFFIX}.zip"
+
+          echo "Qt package:   $QT_BUILDER_REPO v$VER $QT_ZIP"
+          echo "Internal Dir: ${PKG_NAME}/${OS_DIR}/${ARCH_DIR}"
+          echo "Output ZIP:   $ZIP_NAME"
+
+          echo "version=$VER" >> $GITHUB_OUTPUT
+          echo "os_dir=$OS_DIR" >> $GITHUB_OUTPUT
+          echo "arch_dir=$ARCH_DIR" >> $GITHUB_OUTPUT
+          echo "qt_zip=$QT_ZIP" >> $GITHUB_OUTPUT
+          echo "pkg_name=$PKG_NAME" >> $GITHUB_OUTPUT
+          echo "zip_name=$ZIP_NAME" >> $GITHUB_OUTPUT
+
+      - name: 2. Install system build dependencies (Linux / Container)
+        if: steps.meta.outputs.os_dir == 'Linux'
+        shell: bash
+        run: |
+          SUDO=""
+          if command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          fi
+          export DEBIAN_FRONTEND=noninteractive
+          # Same list as step 2 of qt-builder's build-qt.yml: the Qt libraries link
+          # these (ICU, zstd, EGL, Vulkan, Wayland, ...), so xqt and its tests can
+          # only link and run where they are installed. Keep the two lists in sync.
+          $SUDO apt-get update && $SUDO apt-get install -y \
+            build-essential python3-pip curl xz-utils pkg-config libudev-dev \
+            libgl1-mesa-dev libegl-dev libvulkan-dev libdrm-dev libgbm-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libfontconfig1-dev libfreetype-dev libx11-dev libx11-xcb-dev \
+            libxext-dev libxfixes-dev libxi-dev libxrender-dev libxcb1-dev \
+            libxcb-cursor-dev libxcb-glx0-dev libxcb-icccm4-dev libxcb-image0-dev \
+            libxcb-keysyms1-dev libxcb-randr0-dev libxcb-render-util0-dev \
+            libxcb-shape0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-util-dev \
+            libxcb-xfixes0-dev libxcb-xkb-dev libsm-dev libice-dev \
+            libdbus-1-dev libglib2.0-dev \
+            libwayland-dev libgtk-3-dev libcups2-dev libatspi2.0-dev \
+            libssl-dev libicu-dev libzstd-dev
+          pip3 install --upgrade cmake ninja || pip3 install --break-system-packages --upgrade cmake ninja
+
+      - name: 3. Checkout xqt
+        uses: actions/checkout@v4
+
+      - name: 4. Setup MSVC (Windows)
+        if: steps.meta.outputs.os_dir == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ steps.meta.outputs.arch_dir == 'amd64' && 'x64' || 'arm64' }}
+
+      - name: 5. Ensure Ninja is available (Windows / macOS)
+        shell: bash
+        run: |
+          if [ "${{ steps.meta.outputs.os_dir }}" = "Windows" ]; then
+            command -v ninja >/dev/null 2>&1 || choco install ninja -y
+          elif [ "${{ steps.meta.outputs.os_dir }}" = "MacOS" ]; then
+            brew install ninja
+          fi
+
+      - name: 6. Download prebuilt Qt ${{ inputs.qt_version }}
+        id: qt
+        shell: bash
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          QT_ZIP="${{ steps.meta.outputs.qt_zip }}"
+          QT_URL="https://github.com/${QT_BUILDER_REPO}/releases/download/v${VER}/${QT_ZIP}"
+          ROOT_DIR="$(pwd -W 2>/dev/null || pwd)"     # Windows: D:/a/... for CMake
+          QT_ROOT="${ROOT_DIR}/qt"
+
+          mkdir -p "$QT_ROOT"
+          echo "Downloading $QT_URL"
+          if ! curl -fL --retry 3 -o "${QT_ROOT}/${QT_ZIP}" "$QT_URL"; then
+            echo "::error::Cannot download $QT_URL. Build Qt ${VER} for ${TARGET_PLATFORM} with qt-builder first."
+            exit 1
+          fi
+          (cd "$QT_ROOT" && cmake -E tar xf "$QT_ZIP")
+
+          QT_DIR="${QT_ROOT}/libqt_${VER}/${{ steps.meta.outputs.os_dir }}/${{ steps.meta.outputs.arch_dir }}"
+          if [ ! -d "$QT_DIR/lib/cmake/Qt6" ]; then
+            echo "::error::Qt6 CMake package not found in $QT_DIR"
+            exit 1
+          fi
+          echo "Qt: $QT_DIR"
+          echo "qt_dir=$QT_DIR" >> $GITHUB_OUTPUT
+
+      - name: 7. Configure, Build, Test & Install xqt
+        shell: bash
+        run: |
+          ROOT_DIR="$(pwd -W 2>/dev/null || pwd)"
+          QT_DIR="${{ steps.qt.outputs.qt_dir }}"
+          PKG_DIR="${ROOT_DIR}/dist/${{ steps.meta.outputs.pkg_name }}"
+          INSTALL_DIR="${PKG_DIR}/${{ steps.meta.outputs.os_dir }}/${{ steps.meta.outputs.arch_dir }}"
+          EXTRA_FLAGS="$CUSTOM_CMAKE_FLAGS"
+
+          if [ "${{ steps.meta.outputs.os_dir }}" = "MacOS" ]; then
+            if [ "${{ steps.meta.outputs.arch_dir }}" = "amd64" ]; then
+              EXTRA_FLAGS="$EXTRA_FLAGS -DCMAKE_OSX_ARCHITECTURES=x86_64"
+            else
+              EXTRA_FLAGS="$EXTRA_FLAGS -DCMAKE_OSX_ARCHITECTURES=arm64"
+            fi
+          fi
+
+          # build_config <Release|Debug> <tests ON|OFF> [extra cmake args...]
+          build_config() {
+            local CONFIG="$1" TESTS="$2"
+            shift 2
+            cmake -S . -B "build-${CONFIG}" -G Ninja \
+              -DCMAKE_BUILD_TYPE="$CONFIG" \
+              -DCMAKE_PREFIX_PATH="$QT_DIR" \
+              -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
+              -DXQT_BUILD_TESTS="$TESTS" \
+              "$@" \
+              $EXTRA_FLAGS
+
+            cmake --build "build-${CONFIG}" --parallel
+            if [ "$TESTS" = "ON" ]; then
+              ctest --test-dir "build-${CONFIG}" --output-on-failure
+            fi
+            cmake --install "build-${CONFIG}"
+          }
+
+          build_config Release ON
+
+          # MSVC: a Debug application cannot link Release static libraries (runtime
+          # mismatch), so Windows packages also carry the Debug libraries (xqt<Module>d.lib),
+          # with the debug info inside the .lib (no separate PDB to ship).
+          if [ "${{ steps.meta.outputs.os_dir }}" = "Windows" ]; then
+            build_config Debug OFF \
+              -DCMAKE_POLICY_DEFAULT_CMP0141=NEW \
+              -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          fi
+
+      - name: 8. Generate root CMakeLists.txt & README.md
+        shell: bash
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          PKG_NAME="${{ steps.meta.outputs.pkg_name }}"
+          PKG_DIR="dist/${PKG_NAME}"
+
+          cp packaging/CMakeLists.txt "${PKG_DIR}/CMakeLists.txt"
+          sed -e "s/@XQT_VERSION@/${VER}/g" -e "s/@PKG_NAME@/${PKG_NAME}/g" \
+            packaging/README.md.in > "${PKG_DIR}/README.md"
+
+      - name: 9. Package ZIP archive
+        shell: bash
+        run: |
+          cd dist
+          cmake -E tar "cfv" "../${{ steps.meta.outputs.zip_name }}" --format=zip "${{ steps.meta.outputs.pkg_name }}"
+
+      - name: 10. Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.qt_version }}
+          target_commitish: ${{ github.sha }}
+          name: xqt ${{ inputs.qt_version }}
+          draft: false
+          files: ${{ steps.meta.outputs.zip_name }}

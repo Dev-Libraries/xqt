@@ -1,0 +1,46 @@
+# Prebuilt xqt @XQT_VERSION@ (`@PKG_NAME@`)
+
+xqt (X* subclasses of the Qt classes) built against Qt @XQT_VERSION@: static
+libraries, headers and a CMake package for cross-platform CMake projects.
+
+## Directory Structure
+
+```text
+@PKG_NAME@/
+├── CMakeLists.txt       # Auto-detects OS (Windows/Linux/MacOS) and architecture
+├── README.md
+└── <Windows|Linux|MacOS>/<Arch>/
+    ├── include/         # xqt.h, xqt<Module>/X*.h
+    └── lib/             # xqt<Module> libraries (Windows: also xqt<Module>d.lib for Debug)
+        └── cmake/xqt/   # xqtConfig.cmake
+```
+
+Multiple platform archives (e.g., `Windows-amd64`, `Ubuntu22.04-arm64`) can be
+extracted into the same `@PKG_NAME@/` root directory side by side.
+
+The modules depend on the Qt package used for the build: with the qt-builder
+package (qtbase, qtdeclarative, qtserialport, ...) they are Core, Gui, Widgets,
+Network, SerialPort, Qml, Quick and QuickWidgets. The exact list is
+`xqt_MODULES` in `lib/cmake/xqt/xqtConfig.cmake`.
+
+## CMake Integration
+
+xqt needs Qt @XQT_VERSION@ or newer (same major version), e.g. the matching
+`libqt_@XQT_VERSION@` package from qt-builder.
+
+1. Extract both archives into your project's third-party directory
+   (e.g., `ThirdParty/libqt_@XQT_VERSION@` and `ThirdParty/@PKG_NAME@`).
+2. Add the subdirectories before `find_package` in your root `CMakeLists.txt`:
+
+```cmake
+add_subdirectory(ThirdParty/libqt_@XQT_VERSION@)
+add_subdirectory(ThirdParty/@PKG_NAME@)
+
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(xqt REQUIRED COMPONENTS Widgets)
+
+target_link_libraries(app PRIVATE xqt::Widgets)     # or xqt::xqt for every module
+```
+
+The included `CMakeLists.txt` resolves the matching `<Windows|Linux|MacOS>/<Arch>`
+path, appends it to `CMAKE_PREFIX_PATH`, and exposes `LIBXQT_DIR`.

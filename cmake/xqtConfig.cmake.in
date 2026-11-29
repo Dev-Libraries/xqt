@@ -1,0 +1,26 @@
+# xqt @PROJECT_VERSION@, built against Qt @XQT_QT_VERSION@.
+#
+#   find_package(xqt REQUIRED COMPONENTS Widgets Network)
+#   target_link_libraries(app PRIVATE xqt::Widgets xqt::Network)   # or xqt::xqt: every module
+#
+# Components are the xqt modules of this package: @XQT_MODULES@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Qt6 @XQT_QT_VERSION@ COMPONENTS @XQT_MODULES@)
+
+include("${CMAKE_CURRENT_LIST_DIR}/xqtTargets.cmake")
+
+set(xqt_QT_VERSION "@XQT_QT_VERSION@")
+set(xqt_MODULES "@XQT_MODULES@")
+
+foreach(_xqt_component IN LISTS xqt_FIND_COMPONENTS)
+    if(TARGET xqt::${_xqt_component})
+        set(xqt_${_xqt_component}_FOUND TRUE)
+    else()
+        set(xqt_${_xqt_component}_FOUND FALSE)
+    endif()
+endforeach()
+unset(_xqt_component)
+
+check_required_components(xqt)
